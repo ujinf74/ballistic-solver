@@ -73,22 +73,51 @@ inline bool jacobian_angles_fd(
     double tTmp;
 
     const double hth = fd_angle_step(th, P);
+    const double hph = fd_angle_step(ph, P);
 
     const bool canMinus = (th - hth >= P.thetaMin);
     const bool canPlus = (th + hth <= P.thetaMax);
 
     if (canMinus && canPlus)
     {
-        if (!compute_angle_residual_acc(th + hth, ph, relPos0, relVel, relAcc, v0, kDrag, P, Fp, mTmp, relTmp, tTmp) ||
-            !compute_angle_residual_acc(th - hth, ph, relPos0, relVel, relAcc, v0, kDrag, P, Fm, mTmp, relTmp, tTmp))
+        const Vec3 v0s[4] = {
+            v0 * angles_to_dir(th + hth, ph),
+            v0 * angles_to_dir(th - hth, ph),
+            v0 * angles_to_dir(th, wrap_pi(ph + hph)),
+            v0 * angles_to_dir(th, wrap_pi(ph - hph))
+        };
+
+        Vec3 relMiss[4];
+        double tStars[4];
+        find_closest_approach_acc_batch4(v0s, relPos0, relVel, relAcc, kDrag, P, relMiss, tStars);
+
+        double F4[4][2];
+        for (int k = 0; k < 4; ++k)
         {
-            return false;
+            const double miss = norm(relMiss[k]);
+            if (!std::isfinite(miss))
+            {
+                return false;
+            }
+            const Vec3 aim = target_pos_acc(relPos0, relVel, relAcc, tStars[k]);
+            if (!compute_auxiliary_delta(aim, relMiss[k], P.beta, v0, P, F4[k][0], F4[k][1]))
+            {
+                return false;
+            }
         }
 
-        Jout[0][0] = (Fp[0] - Fm[0]) / (2.0 * hth);
-        Jout[1][0] = wrap_pi(Fp[1] - Fm[1]) / (2.0 * hth);
+        const double inv2Hth = 0.5 / hth;
+        const double inv2Hph = 0.5 / hph;
+        Jout[0][0] = (F4[0][0] - F4[1][0]) * inv2Hth;
+        Jout[1][0] = wrap_pi(F4[0][1] - F4[1][1]) * inv2Hth;
+        Jout[0][1] = (F4[2][0] - F4[3][0]) * inv2Hph;
+        Jout[1][1] = wrap_pi(F4[2][1] - F4[3][1]) * inv2Hph;
+
+        return std::isfinite(Jout[0][0]) && std::isfinite(Jout[1][0]) &&
+               std::isfinite(Jout[0][1]) && std::isfinite(Jout[1][1]);
     }
-    else if (canPlus)
+
+    if (canPlus)
     {
         if (!compute_angle_residual_acc(th + hth, ph, relPos0, relVel, relAcc, v0, kDrag, P, Fp, mTmp, relTmp, tTmp))
         {
@@ -112,8 +141,6 @@ inline bool jacobian_angles_fd(
     {
         return false;
     }
-
-    const double hph = fd_angle_step(ph, P);
 
     if (!compute_angle_residual_acc(th, wrap_pi(ph + hph), relPos0, relVel, relAcc, v0, kDrag, P, Fp, mTmp, relTmp, tTmp) ||
         !compute_angle_residual_acc(th, wrap_pi(ph - hph), relPos0, relVel, relAcc, v0, kDrag, P, Fm, mTmp, relTmp, tTmp))
@@ -460,21 +487,54 @@ inline int collect_multistart_seeds(
     double kDrag,
     const BallisticParams& P)
 {
-    double theta = 0.0;
-    double phi = 0.0;
-    initial_guess_vacuum_lead_acc(relPos0, relVel, relAcc, v0, P.arcMode, P.g, theta, phi, P.tMax);
-    theta = std::clamp(theta, P.thetaMin, P.thetaMax);
-    phi = wrap_pi(phi);
+    double th[4];
+    double ph[4];
 
-    int seedCount = 0;
+    initial_guess_vacuum_lead_acc(relPos0, relVel, relAcc, v0, P.arcMode, P.g, th[0], ph[0], P.tMax);
+    th[0] = std::clamp(th[0], P.thetaMin, P.thetaMax);
+    ph[0] = wrap_pi(ph[0]);
 
-    CandidateState cur{};
-    if (evaluate_candidate(cur, theta, phi, relPos0, relVel, relAcc, v0, kDrag, P))
+    for (int i = 3; i <= 5; ++i)
     {
-        seeds[seedCount++] = cur;
+        const double u = static_cast<double>(i) / 10.0;
+        const double t = std::max(P.dt, P.tMax * (0.2 + 0.8 * u));
+        const Vec3 aim = vacuum_required_displacement(relPos0, relVel, relAcc, P.g, t);
+        const int idx = i - 2;
+        vec_to_angles(aim, th[idx], ph[idx]);
+        th[idx] = std::clamp(th[idx], P.thetaMin, P.thetaMax);
+        ph[idx] = wrap_pi(ph[idx]);
     }
 
-    add_time_grid_seeds(seeds, seedCount, relPos0, relVel, relAcc, v0, kDrag, P);
+    Vec3 v0s[4];
+    for (int k = 0; k < 4; ++k)
+    {
+        v0s[k] = v0 * angles_to_dir(th[k], ph[k]);
+    }
+
+    Vec3 relMiss[4];
+    double tStars[4];
+    find_closest_approach_acc_batch4(v0s, relPos0, relVel, relAcc, kDrag, P, relMiss, tStars);
+
+    int seedCount = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        const double miss = norm(relMiss[k]);
+        const Vec3 aim = target_pos_acc(relPos0, relVel, relAcc, tStars[k]);
+        double dtheta, dphi;
+        if (std::isfinite(miss) &&
+            compute_auxiliary_delta(aim, relMiss[k], P.beta, v0, P, dtheta, dphi))
+        {
+            CandidateState cand{};
+            cand.theta = th[k];
+            cand.phi = ph[k];
+            cand.F[0] = dtheta;
+            cand.F[1] = dphi;
+            cand.miss = miss;
+            cand.relMissAtStar = relMiss[k];
+            cand.tStar = tStars[k];
+            seeds[seedCount++] = cand;
+        }
+    }
 
     std::sort(seeds.begin(), seeds.begin() + seedCount, [](const CandidateState& a, const CandidateState& b)
     {

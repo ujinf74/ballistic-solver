@@ -91,6 +91,16 @@ if (BUILD_TESTING)
         NAME smoke_test_cpp
         COMMAND $<TARGET_FILE:smoke_test_cpp>
     )
+
+    add_executable(parity_regression_test
+        tests/parity_regression_test.cpp
+    )
+    target_link_libraries(parity_regression_test PRIVATE ballistic_solver)
+
+    add_test(
+        NAME parity_regression_test
+        COMMAND $<TARGET_FILE:parity_regression_test>
+    )
 endif()
 
 include(GNUInstallDirs)

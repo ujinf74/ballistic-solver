@@ -336,23 +336,54 @@ int32_t ballistic_simulate_trajectory(
         }
         if (out_t) { out_t[0] = t; }
 
-        for (int32_t i = 0; i < steps; ++i)
+        if (kDrag == 0.0)
         {
-            rk4_step(s, dt, kDrag, g, wind);
-            t += dt;
-
-            const int32_t j = (i + 1) * 3;
-            out_pos3[j + 0] = s.r.x;
-            out_pos3[j + 1] = s.r.y;
-            out_pos3[j + 2] = s.r.z;
-
-            if (out_vel3)
+            const double dtG = dt * g;
+            const double halfDtG = 0.5 * dtG;
+            for (int32_t i = 0; i < steps; ++i)
             {
-                out_vel3[j + 0] = s.v.x;
-                out_vel3[j + 1] = s.v.y;
-                out_vel3[j + 2] = s.v.z;
+                s.r.x += dt * s.v.x;
+                s.r.y += dt * s.v.y;
+                s.r.z += dt * (s.v.z - halfDtG);
+                s.v.z -= dtG;
+                t += dt;
+
+                const int32_t j = (i + 1) * 3;
+                out_pos3[j + 0] = s.r.x;
+                out_pos3[j + 1] = s.r.y;
+                out_pos3[j + 2] = s.r.z;
+
+                if (out_vel3)
+                {
+                    out_vel3[j + 0] = s.v.x;
+                    out_vel3[j + 1] = s.v.y;
+                    out_vel3[j + 2] = s.v.z;
+                }
+                if (out_t) { out_t[i + 1] = t; }
             }
-            if (out_t) { out_t[i + 1] = t; }
+        }
+        else
+        {
+            const Rk4DragStepConsts stepConsts = make_rk4_drag_consts(dt, kDrag, g, wind);
+            Vec3 u = s.v - wind;
+            for (int32_t i = 0; i < steps; ++i)
+            {
+                rk4_step_drag_u(s.r, u, stepConsts);
+                t += dt;
+
+                const int32_t j = (i + 1) * 3;
+                out_pos3[j + 0] = s.r.x;
+                out_pos3[j + 1] = s.r.y;
+                out_pos3[j + 2] = s.r.z;
+
+                if (out_vel3)
+                {
+                    out_vel3[j + 0] = u.x + wind.x;
+                    out_vel3[j + 1] = u.y + wind.y;
+                    out_vel3[j + 2] = u.z + wind.z;
+                }
+                if (out_t) { out_t[i + 1] = t; }
+            }
         }
 
         return 0;
