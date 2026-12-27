@@ -7,10 +7,23 @@
 // ================================================================
 inline double wrap_pi(double a)
 {
-    a = std::fmod(a + M_PI, 2.0 * M_PI);
+    constexpr double TWO_PI = 2.0 * M_PI;
+    if (a >= -M_PI && a < M_PI)
+    {
+        return a;
+    }
+    if (a >= M_PI && a < 3.0 * M_PI)
+    {
+        return a - TWO_PI;
+    }
+    if (a >= -3.0 * M_PI && a < -M_PI)
+    {
+        return a + TWO_PI;
+    }
+    a = std::fmod(a + M_PI, TWO_PI);
     if (a < 0.0)
     {
-        a += 2.0 * M_PI;
+        a += TWO_PI;
     }
     return a - M_PI;
 }
